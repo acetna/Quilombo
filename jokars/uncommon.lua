@@ -27,12 +27,12 @@ SMODS.Joker {
     calculate = function(self, card, context)
        if context.joker_main then
         return {
-            Xmult = card.ability.extra.X,
+            xmult = card.ability.extra.X,
         }
         end
   
-        if context.end_of_round and context.cardarea == G.jokers and not context.blueprint then
-          card.ability.extra_value = card.ability.extra_value + card.ability.extra.moolah
+        if context.end_of_round and not context.individual and not context.repetition and context.cardarea == G.jokers and not context.blueprint then
+          card.ability.extra_value = (card.ability.extra_value or 0) + card.ability.extra.moolah
           card:set_cost()
           return {
             message = localize('k_val_up'),
@@ -44,6 +44,21 @@ SMODS.Joker {
   
     end
   }
+
+-- Pay only on an actual decrease, including decreases from other sources.
+local original_level_up = level_up_hand
+function level_up_hand(card, hand, ...)
+    local data = G.GAME.hands[hand]
+    local before = data and data.level
+    local result = original_level_up(card, hand, ...)
+    if before and data.level < before then
+        for _, cutter in ipairs(SMODS.find_card('j_qui_world_cutter')) do
+            ease_dollars(cutter.ability.extra.reward, true)
+            cutter:juice_up()
+        end
+    end
+    return result
+end
 
 -- World Cutter
 SMODS.Joker {
@@ -57,7 +72,7 @@ SMODS.Joker {
     loc_txt = {
         name = "World Cutter",
         text = {
-            "Lower the level of the first",
+            "Lower by 1 (minimum 1) the first",
             "played {C:attention}poker hand{} each round",
             "Lowering the level of a",
             "{C:attention}poker hand{} gives {C:money}$#1#{}" 
@@ -68,9 +83,9 @@ SMODS.Joker {
             return { vars = { card.ability.extra.reward } }
         end,
     calculate = function(self, card, context)
-        if context.before and G.GAME.current_round.hands_played == 0 then
+        if context.before and not context.blueprint and G.GAME.current_round.hands_played == 0 then
             if G.GAME.hands[context.scoring_name].level > 1 then
-                level_up_hand(card, context.scoring_name, nil, -1)
+                level_up_hand(card, context.scoring_name, nil, math.max(-1, 1 - G.GAME.hands[context.scoring_name].level))
             end
         end
   

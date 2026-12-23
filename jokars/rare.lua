@@ -1,3 +1,38 @@
+local function six_count(cards)
+    local count = 0
+    for _, v in ipairs(cards or {}) do
+        if v:get_id() == 6 then count = count + 1 end
+    end
+    return count
+end
+
+local function bargain_mult(card)
+    return card.ability.extra.Xmult ^ six_count(G.playing_cards)
+end
+
+local function check_bargain(card)
+    if card.debuff or not G.hand or not G.jokers or card.area ~= G.jokers then return end
+    if G.GAME.qui_claimed or six_count(G.hand.cards) ~= 3 then return end
+    -- Do not destroy cards, resize the hand or retain references in save data.
+    G.GAME.qui_claimed = true
+    local run = G.GAME
+    G.E_MANAGER:add_event(Event({
+        trigger = 'after', delay = 0.1,
+        func = function()
+            if G.GAME == run and G.STATE ~= G.STATES.GAME_OVER then
+                G.STATE = G.STATES.GAME_OVER
+                G.STATE_COMPLETE = false
+                if not run.won and not run.seeded and not run.challenge then
+                    G.PROFILES[G.SETTINGS.profile].high_scores.current_streak.amt = 0
+                end
+                G:save_settings()
+                G.FILE_HANDLER.force = true
+            end
+            return true
+        end
+    }))
+end
+
 -- Faustian Bargain
 SMODS.Joker {
 	key = 'faustian_bargain',
@@ -12,10 +47,9 @@ SMODS.Joker {
 
 		}
 	},
-	config = { extra = { Xmult = 1.5, doomed = false, handSixes = {} } },
+	config = { extra = { Xmult = 1.5 } },
 	loc_vars = function(self, info_queue, card)
-    local sixTally = G.playing_cards and sixCount() or 0
-		return { vars = { card.ability.extra.Xmult, math.ceil(card.ability.extra.Xmult^sixTally)} }
+        return { vars = { card.ability.extra.Xmult, bargain_mult(card) } }
 	end,
 	rarity = 3,
 	atlas = 'rares',
@@ -26,123 +60,18 @@ SMODS.Joker {
   discovered = true,
   blueprint_compat = true,
 	calculate = function(self, card, context)
-		if context.joker_main and not card.ability.extra.doomed then
-      local sixTally = G.playing_cards and sixCount() or 0
-      local totalXmult = math.ceil(card.ability.extra.Xmult^sixTally)
-        return {
-          Xmult_mod = totalXmult,
-          message = localize { type = 'variable', key = 'a_xmult', vars = { totalXmult } }
-        }
-		end
-    if not context.blueprint then
-      if context.final_scoring_step and card.ability.extra.doomed then
-        return {
-          Xmult_mod = 0,
-          message = "Nice try"}
-      end
-      
-      if context.hand_drawn or context.before or context.discard then
-          for i = 1, #G.hand.cards do
-            if G.hand.cards[i]:get_id() == 6 then 
-              card.ability.extra.handSixes[#card.ability.extra.handSixes + 1] = G.hand.cards[i]
-            end
-          end
-          
-          if #card.ability.extra.handSixes == 3 then
-            card.ability.extra.doomed = true
-            claimSoul(card)
-          else
-            card.ability.extra.handSixes = {}
-          end
-        end
-        
-        if context.using_consumeable then
-          G.E_MANAGER:add_event(Event({
-            trigger = "after",
-            delay = 0.01,
-            func = function()
-              for i = 1, #G.hand.cards do
-                if G.hand.cards[i]:get_id() == 6 then 
-                  card.ability.extra.handSixes[#card.ability.extra.handSixes + 1] = G.hand.cards[i]
-                end
-              end
-              if #card.ability.extra.handSixes == 3 then
-                claimSoul(card)
-              else
-                card.ability.extra.handSixes = {}
-              end 
-              return true
-              end
-            })) 
-        end
-
-        if context.open_booster then
-          G.E_MANAGER:add_event(Event({
-            trigger = "after",
-            delay = 10,
-            blocking = false,
-            blockable = false,
-            func = function()
-              for i = 1, #G.hand.cards do
-                if G.hand.cards[i]:get_id() == 6 then 
-                  card.ability.extra.handSixes[#card.ability.extra.handSixes + 1] = G.hand.cards[i]
-                end
-              end
-              if #card.ability.extra.handSixes >= 1 then
-                claimSoul(card)
-              else
-                card.ability.extra.handSixes = {}
-              end 
-              return true
-              end
-            })) 
+        if context.joker_main then return { xmult = bargain_mult(card) } end
+        if context.blueprint then return end
+        if context.hand_drawn or context.other_drawn or context.before
+            or context.discard or context.after or context.first_hand_drawn then
+            check_bargain(card)
+        elseif context.using_consumeable or context.open_booster then
+            G.E_MANAGER:add_event(Event({trigger = 'after', delay = 0.01,
+                func = function() check_bargain(card); return true end}))
         end
     end
-    
-    
-  end
 }
 
-function sixCount()
-  local count = 0
-  for _,v in ipairs(G.playing_cards) do
-    if v:get_id() == 6 then count = count + 1 end
-  end
-  return count
-end
-
-
-function claimSoul(card)
-  for i,v in pairs(card.ability.extra.handSixes) do
-    v:set_ability(G.P_CENTERS.m_gold, true)
-    v:set_edition({polychrome = true}, true)
-    G.E_MANAGER:add_event(Event({
-                      func = function()
-                        v:juice_up()
-                        return true
-                        end
-                      })) 
-  end
-
-  G.hand:change_size(-666)
-  local doomedCards = {}
-  for i = 1, #G.hand.cards do
-    doomedCards[#doomedCards + 1] = G.hand.cards[i]
-  end
-
-  G.E_MANAGER:add_event(Event({
-            trigger = "after",
-            delay = 2.5,
-            blockable = false,
-            func = function()
-              for k, v in pairs(doomedCards,true) do
-                  v:start_dissolve({G.C.BLACK})
-              end
-              return true
-            end}))
-  end
-  
--- I think this idea is very cool, but there are only 4 decaying food jokers on the base game, so it might be limited in use, might change it to uncommon
 --Fine Wine
 
 SMODS.Joker {
@@ -157,28 +86,11 @@ SMODS.Joker {
   loc_txt = {
       name = "Fine Wine",
       text = {
-          "{C:attention}Food Jokers{} grow",
-          "instead of decaying"  
+          "{C:attention}Ice Cream, Popcorn, Seltzer,{}",
+          "{C:attention}Turtle Bean and Ramen{}",
+          "grow instead of decaying"
       }
-  },
-  config = { extra = { 
-    foodJokers = {
-    --"Gros Michel",
-    --"Cavendish",
-    "Ice Cream",
-    "Turtle Bean",
-    "Seltzer",
-    --"Diet Cola",
-    "Popcorn",
-    "Ramen",
-  } } },
-  loc_vars = function(self, info_queue, card)
-          return { vars = {} }
-      end,
-  calculate = function(self, card, context)
-
-
-  end
+  }
 }
 
 -- prosopagnosia
@@ -194,15 +106,10 @@ SMODS.Joker {
   loc_txt = {
       name = "Prosopagnosia",
       text = {
-          "All {C:attention}face{} cards count as {C:attention}Kings{},",
-          "{C:attention}Queens{} and {C:attention}Jacks{}"  
+          "{C:attention}Face cards{} match each other",
+          "in rank groups and count as",
+          "{C:attention}J, Q and K{} for base Joker checks",
+          "{C:inactive}(Does not change straights){}"
       }
-  },
-  config = { extra = { { } } },
-  loc_vars = function(self, info_queue, card)
-          return { vars = {} }
-      end,
-  calculate = function(self, card, context)
-
-  end
+  }
 }

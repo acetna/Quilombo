@@ -1,3 +1,19 @@
+local function odds(card)
+    local d = card.ability.extra.chance
+    if SMODS.get_probability_vars and SMODS.pseudorandom_probability then
+        return SMODS.get_probability_vars(card, 1, d, 'qui_daydreamer')
+    end
+    return (G.GAME.probabilities or {}).normal or 1, d
+end
+
+local function daydream(card)
+    if SMODS.get_probability_vars and SMODS.pseudorandom_probability then
+        return SMODS.pseudorandom_probability(card, 'cosmicray', 1, card.ability.extra.chance, 'qui_daydreamer')
+    end
+    local n, d = odds(card)
+    return pseudorandom('cosmicray') < n / d
+end
+
 --Daydreamer
 SMODS.Joker {
     key= "daydreamer",
@@ -13,24 +29,23 @@ SMODS.Joker {
         text = {
             "Every played hand has",
             "a {C:green}#1# in #2#{} chance to upgrade",
-            "a random {C:attention}poker hand{}"
+            "a random visible {C:attention}poker hand{}"
         }
     },
     config = { extra = { chance = 4 } },
     loc_vars = function(self, info_queue, card)
-            return { vars = { (G.GAME.probabilities.normal or 1) , card.ability.extra.chance } }
+            return { vars = { odds(card) } }
         end,
     calculate = function(self, card, context)
 
-        --i wrote this looking at Extra Credit Mod's Accretion Disk
-
-        if context.before and pseudorandom("cosmicray") < G.GAME.probabilities.normal/card.ability.extra.chance then
-            local rando = math.ceil(pseudorandom("cosmicray2") * #G.handlist)
-            local _hand =  G.handlist[rando]
-            while not G.GAME.hands[_hand].visible do
-                rando = math.ceil(pseudorandom("cosmicray2") * #G.handlist)
-                _hand =  G.handlist[rando]
+        if context.before and daydream(card) then
+            local visible = {}
+            for _, name in ipairs(G.handlist) do
+                local hand = G.GAME.hands[name]
+                if hand and hand.visible then visible[#visible + 1] = name end
             end
+            if #visible == 0 then return end
+            local _hand = pseudorandom_element(visible, pseudoseed('cosmicray2'))
             card_eval_status_text(context.blueprint_card or card, 'extra', nil, nil, nil, {message = localize('k_level_up_ex')})
             update_hand_text({sound = 'button', volume = 0.7, pitch = 0.8, delay = 0.3}, {handname=localize(_hand, 'poker_hands'),chips = G.GAME.hands[_hand].chips, mult = G.GAME.hands[_hand].mult, level=G.GAME.hands[_hand].level})
             level_up_hand(context.blueprint_card or card, _hand, nil, 1)
@@ -41,6 +56,15 @@ SMODS.Joker {
 
     end
 }
+
+-- Querying a card (e.g. a tooltip) must never grow the Joker.
+local chip_bonus = Card.get_chip_bonus
+function Card:get_chip_bonus(...)
+    if G.play and self.area == G.play and next(SMODS.find_card('j_qui_sleepy_joker')) then
+        return 0
+    end
+    return chip_bonus(self, ...)
+end
 
 --Sleepy Joker
 SMODS.Joker {
@@ -56,34 +80,29 @@ SMODS.Joker {
     loc_txt = {
         name = "Sleepy Joker",
         text = {
-            "Gains {C:chips}a tenth{} of the Chips",
+            "Gains {C:chips}1/#2#{} of the Chips",
             "of every scoring card",
-            "Playing cards {C:red}don't{} give any Chips",
+            "Cancels base, enhancement and Foil Chips",
             "{C:inactive}(Currently {}{C:chips}+#1#{}{C:inactive} Chips){}"
         }
     },
-    config = { extra = {chiptotal = 0} },
+    config = { extra = {chiptotal = 0, divisor = 10} },
     loc_vars = function(self, info_queue, card)
-            return { vars = { math.floor(card.ability.extra.chiptotal) } }
+            return { vars = { math.floor(card.ability.extra.chiptotal), (card.ability.extra.divisor or 10) } }
         end,
     calculate = function(self, card, context)
         if context.individual and context.cardarea == G.play and not context.blueprint then
-            if context.other_card.edition and context.other_card.edition.foil == true then
-                -- hacky workaround so foil doesn't give chips, there's probably a better way to do this
-                local count = #find_joker("j_qui_sleepy_joker")
-                card.ability.extra.chiptotal = card.ability.extra.chiptotal + context.other_card.edition.chips/10
-                return  {
-                    message = {"ZZZ"},
-                    colour = G.C.RED,
-                    chips = -50,
-                    remove_default_message = true
-                }
-            else
-                return {
-                    message = {"ZZZ"},
-                    colour = G.C.RED
-                }
-            end
+            local playing = context.other_card
+            if playing.debuff then return end
+            local foil = playing.edition and playing.edition.foil and playing.edition.chips or 0
+            local extra = card.ability.extra
+            extra.chiptotal = extra.chiptotal + (chip_bonus(playing) + foil) / (extra.divisor or 10)
+            -- Every copy grows, but the edition is only scored once.
+            local first = SMODS.find_card('j_qui_sleepy_joker')[1]
+            return {
+                message = 'ZZZ', colour = G.C.RED,
+                chips = first == card and foil ~= 0 and -foil or nil
+            }
         end
 
         if context.joker_main then
